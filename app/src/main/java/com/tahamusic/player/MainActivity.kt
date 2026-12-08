@@ -39,7 +39,6 @@ import kotlinx.coroutines.delay
 import java.util.concurrent.Executor
 
 private val Purple = Color(0xFF9B5CFF)
-private val Pink = Color(0xFFE34DFF)
 private val Dark = Color(0xFF090910)
 private val CardDark = Color(0xFF171522)
 private val Muted = Color(0xFF9994A8)
@@ -47,30 +46,26 @@ private val Muted = Color(0xFF9994A8)
 class MainActivity : ComponentActivity() {
 
     private var controller: MediaController? = null
+    private var connectedPlayer by mutableStateOf<MediaController?>(null)
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
     private val audioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
-        if (it) loadMusic()
+        if (it) recreate()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         checkPermission()
         connectPlayer()
+
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Purple,
-                    background = Dark,
-                    surface = CardDark
-                )
-            ) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Purple)) {
                 MusicScreen(
                     getTracks = { MusicRepository(this).getAllTracks() },
                     playTrack = { track, tracks -> playTrack(track, tracks) },
-                    player = controller
+                    player = connectedPlayer
                 )
             }
         }
@@ -83,15 +78,9 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
-        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
-            loadMusic()
-        } else {
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
             audioPermission.launch(permission)
         }
-    }
-
-    private fun loadMusic() {
-        // آهنگ‌ها هنگام نمایش صفحه از حافظه خوانده می‌شوند.
     }
 
     private fun connectPlayer() {
@@ -101,22 +90,14 @@ class MainActivity : ComponentActivity() {
         )
 
         controllerFuture = MediaController.Builder(this, token).buildAsync()
+
         controllerFuture?.addListener({
             try {
                 controller = controllerFuture?.get()
-                controller?.addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        runOnUiThread { recreateContent() }
-                    }
-                })
-                recreateContent()
+                connectedPlayer = controller
             } catch (_: Exception) {
             }
         }, Executor { it.run() })
-    }
-
-    private fun recreateContent() {
-        // Compose با تغییر وضعیت صفحه به‌روزرسانی می‌شود.
     }
 
     private fun playTrack(track: Track, tracks: List<Track>) {
@@ -144,6 +125,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
+        connectedPlayer = null
         super.onDestroy()
     }
 }
@@ -156,7 +138,6 @@ private fun MusicScreen(
 ) {
     var tracks by remember { mutableStateOf(emptyList<Track>()) }
     var selectedTab by remember { mutableStateOf("خانه") }
-    var currentTrack by remember { mutableStateOf<Track?>(null) }
     var fullPlayer by remember { mutableStateOf(false) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var playlistName by remember { mutableStateOf("") }
@@ -167,29 +148,30 @@ private fun MusicScreen(
     var shuffle by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
 
-    val store = remember { PlaylistStore(
-        androidx.compose.ui.platform.LocalContext.current
-    ) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val store = remember { PlaylistStore(context) }
 
-    fun refresh() {
+    LaunchedEffect(Unit) {
         tracks = try { getTracks() } catch (_: Exception) { emptyList() }
         playlists = store.getPlaylists()
     }
 
-    LaunchedEffect(Unit) {
-        refresh()
+    LaunchedEffect(player) {
         while (true) {
             player?.let {
                 position = it.currentPosition.coerceAtLeast(0L)
                 duration = it.duration.coerceAtLeast(0L)
                 isPlaying = it.isPlaying
-                currentTrack = tracks.getOrNull(it.currentMediaItemIndex)
                 shuffle = it.shuffleModeEnabled
                 repeatMode = it.repeatMode
             }
-            delay(500)
+            delay(400)
         }
     }
+
+    val currentTrack = player?.currentMediaItemIndex
+        ?.takeIf { it >= 0 }
+        ?.let { tracks.getOrNull(it) }
 
     val folders = tracks.groupBy { it.folder }
     val albums = tracks.groupBy { it.album }
@@ -236,12 +218,7 @@ private fun MusicScreen(
                         .background(Purple.copy(alpha = 0.18f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Default.GraphicEq,
-                        contentDescription = null,
-                        tint = Purple,
-                        modifier = Modifier.size(27.dp)
-                    )
+                    Icon(Icons.Default.GraphicEq, null, tint = Purple)
                 }
             }
 
@@ -249,7 +226,7 @@ private fun MusicScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 listOf("خانه", "پوشه‌ها", "آهنگ‌ها", "آلبوم‌ها", "پلی‌لیست").forEach {
                     val active = selectedTab == it
@@ -258,12 +235,12 @@ private fun MusicScreen(
                             .clip(RoundedCornerShape(20.dp))
                             .background(if (active) Purple else CardDark)
                             .clickable { selectedTab = it }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         Text(
                             it,
                             color = if (active) Color.White else Muted,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -272,101 +249,83 @@ private fun MusicScreen(
 
             Spacer(Modifier.height(20.dp))
 
-            if (selectedTab == "خانه") {
-                Text(
-                    "کتابخانه موسیقی",
-                    color = Color.White,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "${tracks.size} آهنگ در دستگاه شما",
-                    color = Muted,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(18.dp))
+            when (selectedTab) {
+                "خانه" -> {
+                    Text("کتابخانه موسیقی", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("${tracks.size} آهنگ در دستگاه شما", color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(18.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HomeCard(
-                        "آهنگ‌ها",
-                        tracks.size.toString(),
-                        Icons.Default.MusicNote,
-                        Modifier.weight(1f)
-                    ) { selectedTab = "آهنگ‌ها" }
-                    HomeCard(
-                        "پوشه‌ها",
-                        folders.size.toString(),
-                        Icons.Default.Folder,
-                        Modifier.weight(1f)
-                    ) { selectedTab = "پوشه‌ها" }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HomeCard(
-                        "آلبوم‌ها",
-                        albums.size.toString(),
-                        Icons.Default.Album,
-                        Modifier.weight(1f)
-                    ) { selectedTab = "آلبوم‌ها" }
-                    HomeCard(
-                        "پلی‌لیست‌ها",
-                        playlists.size.toString(),
-                        Icons.Default.QueueMusic,
-                        Modifier.weight(1f)
-                    ) { selectedTab = "پلی‌لیست" }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeCard("آهنگ‌ها", tracks.size.toString(), Icons.Default.MusicNote, Modifier.weight(1f)) {
+                            selectedTab = "آهنگ‌ها"
+                        }
+                        HomeCard("پوشه‌ها", folders.size.toString(), Icons.Default.Folder, Modifier.weight(1f)) {
+                            selectedTab = "پوشه‌ها"
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeCard("آلبوم‌ها", albums.size.toString(), Icons.Default.Album, Modifier.weight(1f)) {
+                            selectedTab = "آلبوم‌ها"
+                        }
+                        HomeCard("پلی‌لیست‌ها", playlists.size.toString(), Icons.Default.QueueMusic, Modifier.weight(1f)) {
+                            selectedTab = "پلی‌لیست"
+                        }
+                    }
+
+                    Spacer(Modifier.height(24.dp))
+                    Text("آخرین آهنگ‌ها", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    TrackList(tracks.take(8), tracks, playTrack)
                 }
 
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    "آخرین آهنگ‌ها",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(10.dp))
-                TrackList(tracks.take(8), tracks, playTrack)
-            } else if (selectedTab == "آهنگ‌ها") {
-                SectionTitle("تمام آهنگ‌ها", "${tracks.size} آهنگ")
-                TrackList(tracks, tracks, playTrack)
-            } else if (selectedTab == "پوشه‌ها") {
-                SectionTitle("پوشه‌های موسیقی", "${folders.size} پوشه")
-                LazyColumn {
-                    folders.forEach { (name, songs) ->
-                        item {
-                            FolderRow(name, songs.size) {
-                                selectedTab = "آهنگ‌ها"
+                "آهنگ‌ها" -> {
+                    SectionTitle("تمام آهنگ‌ها", "${tracks.size} آهنگ")
+                    TrackList(tracks, tracks, playTrack)
+                }
+
+                "پوشه‌ها" -> {
+                    SectionTitle("پوشه‌های موسیقی", "${folders.size} پوشه")
+                    LazyColumn {
+                        folders.forEach { (name, songs) ->
+                            item(key = name) {
+                                FolderRow(name, songs.size) {
+                                    selectedTab = "آهنگ‌ها"
+                                }
                             }
                         }
                     }
                 }
-            } else if (selectedTab == "آلبوم‌ها") {
-                SectionTitle("آلبوم‌ها", "${albums.size} آلبوم")
-                LazyColumn {
-                    albums.forEach { (name, songs) ->
-                        item {
-                            FolderRow(name, songs.size) {
-                                selectedTab = "آهنگ‌ها"
+
+                "آلبوم‌ها" -> {
+                    SectionTitle("آلبوم‌ها", "${albums.size} آلبوم")
+                    LazyColumn {
+                        albums.forEach { (name, songs) ->
+                            item(key = name) {
+                                FolderRow(name, songs.size) {
+                                    selectedTab = "آهنگ‌ها"
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SectionTitle("پلی‌لیست‌های من", "${playlists.size} لیست")
-                    IconButton(onClick = { showCreatePlaylist = true }) {
-                        Icon(Icons.Default.Add, null, tint = Purple)
-                    }
-                }
 
-                LazyColumn {
-                    playlists.forEach { (name, ids) ->
-                        item {
-                            FolderRow(name, ids.size) {}
+                else -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionTitle("پلی‌لیست‌های من", "${playlists.size} لیست")
+                        IconButton(onClick = { showCreatePlaylist = true }) {
+                            Icon(Icons.Default.Add, null, tint = Purple)
+                        }
+                    }
+                    LazyColumn {
+                        playlists.forEach { (name, ids) ->
+                            item(key = name) {
+                                FolderRow(name, ids.size) {}
+                            }
                         }
                     }
                 }
@@ -374,13 +333,12 @@ private fun MusicScreen(
 
             Spacer(Modifier.weight(1f))
 
-            currentTrack?.let { track ->
+            if (currentTrack != null) {
                 MiniPlayer(
-                    track = track,
+                    track = currentTrack,
                     playing = isPlaying,
                     onPlay = {
-                        if (player?.isPlaying == true) player.pause()
-                        else player?.play()
+                        if (player?.isPlaying == true) player.pause() else player?.play()
                     },
                     onOpen = { fullPlayer = true },
                     onNext = { player?.seekToNextMediaItem() }
@@ -392,7 +350,7 @@ private fun MusicScreen(
 
         if (fullPlayer && currentTrack != null) {
             FullPlayer(
-                track = currentTrack!!,
+                track = currentTrack,
                 playing = isPlaying,
                 position = position,
                 duration = duration,
@@ -400,8 +358,7 @@ private fun MusicScreen(
                 repeatMode = repeatMode,
                 onClose = { fullPlayer = false },
                 onPlay = {
-                    if (player?.isPlaying == true) player.pause()
-                    else player?.play()
+                    if (player?.isPlaying == true) player.pause() else player?.play()
                 },
                 onNext = { player?.seekToNextMediaItem() },
                 onPrevious = { player?.seekToPreviousMediaItem() },
@@ -467,11 +424,7 @@ private fun HomeCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF29203D), Color(0xFF171522))
-                )
-            )
+            .background(Brush.linearGradient(listOf(Color(0xFF29203D), CardDark)))
             .clickable { onClick() }
             .padding(16.dp)
     ) {
@@ -510,35 +463,18 @@ private fun TrackList(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(13.dp))
-                        .background(
-                            Brush.linearGradient(listOf(Purple, Color(0xFF44245F)))
-                        ),
+                        .background(Brush.linearGradient(listOf(Purple, Color(0xFF44245F)))),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Default.MusicNote, null, tint = Color.White)
                 }
 
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 12.dp)
+                    modifier = Modifier.weight(1f).padding(start = 12.dp)
                 ) {
-                    Text(
-                        track.title,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        track.artist,
-                        color = Muted,
-                        fontSize = 11.sp,
-                        maxLines = 1
-                    )
+                    Text(track.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.artist, color = Muted, fontSize = 11.sp, maxLines = 1)
                 }
-
                 Icon(Icons.Default.MoreVert, null, tint = Muted)
             }
         }
@@ -546,11 +482,7 @@ private fun TrackList(
 }
 
 @Composable
-private fun FolderRow(
-    name: String,
-    count: Int,
-    onClick: () -> Unit
-) {
+private fun FolderRow(name: String, count: Int, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -588,10 +520,7 @@ private fun MiniPlayer(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier
-                .size(43.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Purple),
+            modifier = Modifier.size(43.dp).clip(RoundedCornerShape(12.dp)).background(Purple),
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Default.MusicNote, null, tint = Color.White)
@@ -601,11 +530,7 @@ private fun MiniPlayer(
             Text(track.artist, color = Muted, fontSize = 10.sp, maxLines = 1)
         }
         IconButton(onClick = onPlay) {
-            Icon(
-                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                null,
-                tint = Color.White
-            )
+            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White)
         }
         IconButton(onClick = onNext) {
             Icon(Icons.Default.SkipNext, null, tint = Purple)
@@ -638,11 +563,7 @@ private fun FullPlayer(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF302044), Color(0xFF100D19), Dark)
-                )
-            )
+            .background(Brush.verticalGradient(listOf(Color(0xFF302044), Color(0xFF100D19), Dark)))
             .padding(horizontal = 25.dp)
     ) {
         Spacer(Modifier.height(18.dp))
@@ -653,13 +574,7 @@ private fun FullPlayer(
             IconButton(onClick = onClose) {
                 Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White)
             }
-            Text(
-                "NOW PLAYING",
-                color = Muted,
-                fontSize = 11.sp,
-                letterSpacing = 2.sp,
-                modifier = Modifier.align(Alignment.CenterVertically)
-            )
+            Text("NOW PLAYING", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp, modifier = Modifier.align(Alignment.CenterVertically))
             IconButton(onClick = {}) {
                 Icon(Icons.Default.MoreVert, null, tint = Color.White)
             }
@@ -672,85 +587,47 @@ private fun FullPlayer(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(30.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFFB05CFF), Color(0xFF4D287A), Color(0xFF171323))
-                    )
-                ),
+                .background(Brush.linearGradient(listOf(Color(0xFFB05CFF), Color(0xFF4D287A), Color(0xFF171323)))),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                Icons.Default.GraphicEq,
-                null,
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.size(120.dp)
-            )
+            Icon(Icons.Default.GraphicEq, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(120.dp))
         }
 
         Spacer(Modifier.height(35.dp))
-
-        Text(
-            track.title,
-            color = Color.White,
-            fontSize = 23.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text(track.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(track.artist, color = Muted, fontSize = 14.sp)
 
         Spacer(Modifier.height(25.dp))
-
         Slider(
             value = sliderPosition.coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
             onValueChange = { sliderPosition = it },
             onValueChangeFinished = { onSeek(sliderPosition.toLong()) },
             valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = Purple,
-                activeTrackColor = Purple,
-                inactiveTrackColor = Color(0xFF51475E)
-            )
+            colors = SliderDefaults.colors(thumbColor = Purple, activeTrackColor = Purple, inactiveTrackColor = Color(0xFF51475E))
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatTime(position), color = Muted, fontSize = 11.sp)
             Text(formatTime(duration), color = Muted, fontSize = 11.sp)
         }
 
         Spacer(Modifier.height(15.dp))
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onShuffle) {
-                Icon(
-                    Icons.Default.Shuffle,
-                    null,
-                    tint = if (shuffle) Purple else Muted
-                )
+                Icon(Icons.Default.Shuffle, null, tint = if (shuffle) Purple else Muted)
             }
             IconButton(onClick = onPrevious) {
                 Icon(Icons.Default.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(35.dp))
             }
             IconButton(
                 onClick = onPlay,
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(Purple)
+                modifier = Modifier.size(72.dp).clip(CircleShape).background(Purple)
             ) {
-                Icon(
-                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    null,
-                    tint = Color.White,
-                    modifier = Modifier.size(40.dp)
-                )
+                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(40.dp))
             }
             IconButton(onClick = onNext) {
                 Icon(Icons.Default.SkipNext, null, tint = Color.White, modifier = Modifier.size(35.dp))
@@ -763,14 +640,11 @@ private fun FullPlayer(
                 )
             }
         }
-
         Spacer(Modifier.weight(1f))
     }
 }
 
 private fun formatTime(milliseconds: Long): String {
     val totalSeconds = (milliseconds / 1000).coerceAtLeast(0)
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return "%d:%02d".format(minutes, seconds)
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
