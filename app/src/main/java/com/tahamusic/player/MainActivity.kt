@@ -28,13 +28,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 
 @OptIn(UnstableApi::class)
 class MainActivity : ComponentActivity() {
 
     private var controller: MediaController? = null
-    private var controllerFuture:
-        com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,9 +45,17 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
+        var permissionGranted by mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                this,
+                permission
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+
         val launcher = registerForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) { granted ->
+            permissionGranted = granted
             if (granted) loadMusic()
         }
 
@@ -59,16 +67,9 @@ class MainActivity : ComponentActivity() {
                     surface = Color(0xFF1B1B1B)
                 )
             ) {
-                var granted by remember {
-                    mutableStateOf(
-                        ContextCompat.checkSelfPermission(
-                            this,
-                            permission
-                        ) == PackageManager.PERMISSION_GRANTED
-                    )
-                }
+                val granted = permissionGranted
 
-                LaunchedEffect(Unit) {
+                LaunchedEffect(granted) {
                     if (granted) {
                         loadMusic()
                     } else {
@@ -80,7 +81,7 @@ class MainActivity : ComponentActivity() {
                     MusicScreen(
                         repository = MusicRepository(this),
                         playlistStore = PlaylistStore(this),
-                        playTrack = { track -> play(track) },
+                        playTrack = { play(it) },
                         pause = { controller?.pause() },
                         resume = { controller?.play() }
                     )
@@ -102,6 +103,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadMusic() {
+        if (controller != null || controllerFuture != null) return
+
         val token = SessionToken(
             this,
             ComponentName(this, PlayerService::class.java)
@@ -114,7 +117,7 @@ class MainActivity : ComponentActivity() {
             try {
                 controller = controllerFuture?.get()
             } catch (_: Exception) {
-                controller = null
+                controllerFuture = null
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -132,6 +135,7 @@ class MainActivity : ComponentActivity() {
             MediaController.releaseFuture(it)
         }
         controller = null
+        controllerFuture = null
         super.onDestroy()
     }
 }
@@ -148,39 +152,19 @@ fun MusicScreen(
         mutableStateOf(repository.getAllTracks())
     }
 
-    var selectedFolder by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var selectedTab by remember {
-        mutableStateOf("Folders")
-    }
-
-    var playingTrack by remember {
-        mutableStateOf<Track?>(null)
-    }
-
-    var playlistName by remember {
-        mutableStateOf("")
-    }
-
-    var showPlaylistDialog by remember {
-        mutableStateOf(false)
-    }
-
-    var playlists by remember {
-        mutableStateOf(playlistStore.getPlaylists())
-    }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var selectedTab by remember { mutableStateOf("Folders") }
+    var playingTrack by remember { mutableStateOf<Track?>(null) }
+    var playlistName by remember { mutableStateOf("") }
+    var showPlaylistDialog by remember { mutableStateOf(false) }
+    var playlists by remember { mutableStateOf(playlistStore.getPlaylists()) }
 
     val folders = tracks.map { it.folder }.distinct().sorted()
     val albums = tracks.map { it.album }.distinct().sorted()
 
     val visibleTracks = when (selectedTab) {
-        "Folders" -> if (selectedFolder == null) emptyList()
-            else tracks.filter { it.folder == selectedFolder }
-        "Albums" -> if (selectedFolder == null) emptyList()
-            else tracks.filter { it.album == selectedFolder }
-        "Playlists" -> emptyList()
+        "Folders" -> tracks.filter { it.folder == selectedFolder }
+        "Albums" -> tracks.filter { it.album == selectedFolder }
         else -> tracks
     }
 
@@ -198,7 +182,7 @@ fun MusicScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             listOf("Folders", "Songs", "Albums", "Playlists").forEach {
                 Button(
                     onClick = {
@@ -208,9 +192,10 @@ fun MusicScreen(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (selectedTab == it)
                             Color(0xFF1DB954) else Color(0xFF292929)
-                    )
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    Text(it, fontSize = 11.sp)
+                    Text(it, fontSize = 10.sp)
                 }
             }
         }
@@ -232,9 +217,7 @@ fun MusicScreen(
                         }
                     }
                 } else {
-                    TextButton(onClick = {
-                        selectedFolder = null
-                    }) {
+                    TextButton(onClick = { selectedFolder = null }) {
                         Text("← برگشت به پوشه‌ها")
                     }
                     Text(selectedFolder ?: "", color = Color.White)
@@ -265,9 +248,7 @@ fun MusicScreen(
                         }
                     }
                 } else {
-                    TextButton(onClick = {
-                        selectedFolder = null
-                    }) {
+                    TextButton(onClick = { selectedFolder = null }) {
                         Text("← برگشت به آلبوم‌ها")
                     }
                     TrackList(visibleTracks, playTrack) {
@@ -282,9 +263,7 @@ fun MusicScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("YOUR PLAYLISTS", color = Color.White)
-                    Button(onClick = {
-                        showPlaylistDialog = true
-                    }) {
+                    Button(onClick = { showPlaylistDialog = true }) {
                         Text("+ New")
                     }
                 }
@@ -296,11 +275,10 @@ fun MusicScreen(
                             "${playlists[name]?.size ?: 0} آهنگ"
                         ) {
                             val ids = playlists[name] ?: emptyList()
-                            tracks.filter { it.id in ids }.firstOrNull()
-                                ?.let {
-                                    playingTrack = it
-                                    playTrack(it)
-                                }
+                            tracks.firstOrNull { it.id in ids }?.let {
+                                playingTrack = it
+                                playTrack(it)
+                            }
                         }
                     }
                 }
@@ -324,22 +302,15 @@ fun MusicScreen(
                         Text(track.title, color = Color.White)
                         Text(track.artist, color = Color.Gray)
                     }
-
-                    TextButton(onClick = pause) {
-                        Text("Ⅱ")
-                    }
-                    TextButton(onClick = resume) {
-                        Text("▶")
-                    }
+                    TextButton(onClick = pause) { Text("Ⅱ") }
+                    TextButton(onClick = resume) { Text("▶") }
                 }
             }
         }
 
         if (showPlaylistDialog) {
             AlertDialog(
-                onDismissRequest = {
-                    showPlaylistDialog = false
-                },
+                onDismissRequest = { showPlaylistDialog = false },
                 title = { Text("ساخت پلی‌لیست") },
                 text = {
                     OutlinedTextField(
@@ -391,10 +362,7 @@ fun MusicRow(
         Box(
             Modifier
                 .size(45.dp)
-                .background(
-                    Color(0xFF292929),
-                    RoundedCornerShape(10.dp)
-                ),
+                .background(Color(0xFF292929), RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
             Text("♫", color = Color(0xFF1DB954), fontSize = 22.sp)
@@ -417,10 +385,7 @@ fun TrackList(
 ) {
     LazyColumn {
         items(tracks) { track ->
-            MusicRow(
-                track.title,
-                track.artist
-            ) {
+            MusicRow(track.title, track.artist) {
                 onSelected(track)
                 playTrack(track)
             }
